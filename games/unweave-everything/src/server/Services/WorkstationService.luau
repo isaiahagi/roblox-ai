@@ -54,7 +54,7 @@ local function buildLighting()
 	Lighting.EnvironmentDiffuseScale = 0.6
 	Lighting.EnvironmentSpecularScale = 0.4
 	Lighting.GlobalShadows = true
-	Lighting.Technology = Enum.Technology.Future
+	-- Lighting.Technology cannot be set by scripts; default.project.json sets it to Future.
 
 	local atmosphere = Instance.new("Atmosphere")
 	atmosphere.Density = 0.32
@@ -529,7 +529,6 @@ function WorkstationService.init()
 	for i = 1, PLOT_COUNT do
 		table.insert(plots, buildPlot(i))
 	end
-	Players.CharacterAutoLoads = true
 	-- Max players should match PLOT_COUNT in the place settings.
 end
 

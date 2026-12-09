@@ -25,7 +25,12 @@
     },
     "Players": {
       "$properties": {
-        "CharacterAutoLoads": true
+        "CharacterAutoLoads": false
+      }
+    },
+    "Lighting": {
+      "$properties": {
+        "Technology": "Future"
       }
     },
     "Workspace": {
