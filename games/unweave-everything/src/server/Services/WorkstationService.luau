@@ -44,6 +44,37 @@ local function hex(h: string): Color3
 	return Color3.fromHex(h)
 end
 
+local UPRIGHT = CFrame.Angles(0, 0, math.pi / 2) -- turns a Roblox cylinder so its axis points up
+
+-- A round "pompom": a ball with a sphere mesh so it can be squashed into an oval.
+local function pompom(name: string, cf: CFrame, size: Vector3, color: Color3): Part
+	local p = part({ Name = name, Size = size, CFrame = cf, Color = color, Material = Enum.Material.Fabric, CanCollide = false })
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.Parent = p
+	return p
+end
+
+-- A ball of yarn with a couple of wrapped bands so it reads as wound thread.
+local function yarnBall(parent: Instance, cf: CFrame, size: number, color: Color3)
+	local ball = part({ Name = "YarnBall", Shape = Enum.PartType.Ball, Size = Vector3.one * size, CFrame = cf, Color = color, Material = Enum.Material.Fabric, CanCollide = false })
+	ball.Parent = parent
+	local darker = color:Lerp(Color3.new(0, 0, 0), 0.18)
+	for i = 0, 1 do
+		local band = part({
+			Name = "Wrap",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(size * 0.16, size * 1.03, size * 1.03),
+			CFrame = cf * CFrame.Angles(0, i * math.pi / 2.6, math.rad(35 + i * 60)),
+			Color = darker,
+			Material = Enum.Material.Fabric,
+			CanCollide = false,
+			CastShadow = false,
+		})
+		band.Parent = parent
+	end
+end
+
 ---------------------------------------------------------------- World
 
 local function buildLighting()
@@ -170,15 +201,65 @@ local function buildHub(world: Folder)
 		local angle = (i / 26) * math.pi * 2 + rng:NextNumber(-0.1, 0.1)
 		local radius = rng:NextNumber(200, 300)
 		local size = rng:NextNumber(5, 14)
-		local ball = part({
-			Name = "YarnBall",
-			Shape = Enum.PartType.Ball,
-			Size = Vector3.new(size, size, size),
-			Position = Vector3.new(math.cos(angle) * radius, size * 0.42, math.sin(angle) * radius),
-			Color = hex(colors[(i % #colors) + 1]),
-			Material = Enum.Material.Fabric,
-		})
-		ball.Parent = world
+		yarnBall(world, CFrame.new(math.cos(angle) * radius, size * 0.42, math.sin(angle) * radius) * CFrame.Angles(0, angle, 0), size, hex(colors[(i % #colors) + 1]))
+	end
+
+	-- Pompom trees: knitted trunks with stacked fluffy crowns.
+	local crowns = { "#8FD694", "#B5E48C", "#F7A8C4", "#FFD6A5", "#A0C4FF" }
+	for i = 1, 16 do
+		local angle = (i + 0.5) / 16 * math.pi * 2
+		local radius = if i % 2 == 0 then 82 else 165
+		local base = CFrame.new(math.sin(angle) * radius, 0, math.cos(angle) * radius)
+		local h = rng:NextNumber(9, 14)
+		part({ Name = "Trunk", Shape = Enum.PartType.Cylinder, Size = Vector3.new(h, 2, 2), CFrame = base * CFrame.new(0, h / 2, 0) * UPRIGHT, Color = hex("#A9744F"), Material = Enum.Material.Fabric }).Parent = world
+		local crown = hex(crowns[(i % #crowns) + 1])
+		for k = 0, 2 do
+			local s = 9 - k * 2.2
+			pompom("Crown", base * CFrame.new(rng:NextNumber(-0.6, 0.6), h + k * 3.1, rng:NextNumber(-0.6, 0.6)), Vector3.new(s, s * 0.8, s), crown:Lerp(hex("#FFFFFF"), k * 0.12)).Parent = world
+		end
+	end
+
+	-- Bunting ring around the plaza: posts with a garland of flags between them.
+	local POSTS = 16
+	local flagColors = { "#E85D75", "#F2C14E", "#4F8FE8", "#8FD694", "#B57BFF" }
+	local postTops: { Vector3 } = {}
+	for i = 1, POSTS do
+		local angle = (i - 0.5) / POSTS * math.pi * 2 -- offset so no post lands on a path
+		local pos = Vector3.new(math.sin(angle) * 40, 0, math.cos(angle) * 40)
+		part({ Name = "BuntingPost", Shape = Enum.PartType.Cylinder, Size = Vector3.new(12, 0.8, 0.8), CFrame = CFrame.new(pos + Vector3.new(0, 6, 0)) * UPRIGHT, Color = hex("#FFF6EE"), Material = Enum.Material.Wood }).Parent = world
+		pompom("PostTop", CFrame.new(pos + Vector3.new(0, 12.3, 0)), Vector3.one * 1.4, hex(flagColors[(i % #flagColors) + 1])).Parent = world
+		table.insert(postTops, pos + Vector3.new(0, 11.6, 0))
+	end
+	for i = 1, POSTS do
+		local a, b = postTops[i], postTops[(i % POSTS) + 1]
+		local FLAGS = 7
+		for f = 1, FLAGS do
+			local t = f / (FLAGS + 1)
+			local sag = math.sin(t * math.pi) * 2.2
+			local pos = a:Lerp(b, t) - Vector3.new(0, sag, 0)
+			local flag = Instance.new("WedgePart")
+			flag.Name = "Flag"
+			flag.Anchored = true
+			flag.CanCollide = false
+			flag.CastShadow = false
+			flag.Size = Vector3.new(0.1, 1.6, 1.4)
+			flag.CFrame = CFrame.lookAt(pos, pos + (b - a).Unit) * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, -0.8, 0) * CFrame.Angles(math.pi, 0, 0)
+			flag.Color = hex(flagColors[((i + f) % #flagColors) + 1])
+			flag.Material = Enum.Material.Fabric
+			flag.Parent = world
+		end
+	end
+
+	-- Knitted paths from the plaza out to each workstation.
+	for i = 1, PLOT_COUNT do
+		local angle = (i - 1) / PLOT_COUNT * math.pi * 2
+		local dir = Vector3.new(math.sin(angle), 0, math.cos(angle))
+		local from, to = dir * 35, dir * (PLOT_RADIUS - 24)
+		local mid = (from + to) / 2
+		part({ Name = "Path", Size = Vector3.new(7, 0.3, (to - from).Magnitude), CFrame = CFrame.lookAt(mid + Vector3.new(0, 0.05, 0), to + Vector3.new(0, 0.05, 0)), Color = hex("#F3E1C7"), Material = Enum.Material.Fabric, CanCollide = false }).Parent = world
+		for side = -1, 1, 2 do
+			part({ Name = "PathEdge", Size = Vector3.new(0.7, 0.36, (to - from).Magnitude), CFrame = CFrame.lookAt(mid, to) * CFrame.new(side * 3.6, 0.08, 0), Color = hex("#E8A0B4"), Material = Enum.Material.Fabric, CanCollide = false }).Parent = world
+		end
 	end
 
 	local spawn = Instance.new("SpawnLocation")
@@ -290,12 +371,20 @@ end
 local function bobbinBot(cf: CFrame): Model
 	local model = Instance.new("Model")
 	model.Name = "BobbinBot"
-	local body = part({ Name = "Body", Size = Vector3.new(2.2, 2.2, 1.8), CFrame = cf * CFrame.new(0, 1.6, 0), Color = hex("#9AA5B1"), Material = Enum.Material.SmoothPlastic, CanCollide = false })
+	local body = part({ Name = "Body", Shape = Enum.PartType.Cylinder, Size = Vector3.new(2.2, 2.4, 2.4), CFrame = cf * CFrame.new(0, 1.7, 0) * UPRIGHT, Color = hex("#9AA5B1"), Material = Enum.Material.SmoothPlastic, CanCollide = false })
 	body.Parent = model
-	local head = part({ Name = "Head", Size = Vector3.new(1.6, 1.2, 1.4), CFrame = cf * CFrame.new(0, 3.3, 0), Color = hex("#C9D1D9"), Material = Enum.Material.SmoothPlastic, CanCollide = false })
+	part({ Name = "Belly", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.5, 2.5, 2.5), CFrame = cf * CFrame.new(0, 1.6, 0) * UPRIGHT, Color = hex("#F2C14E"), Material = Enum.Material.Fabric, CanCollide = false }).Parent = model
+	local head = pompom("Head", cf * CFrame.new(0, 3.35, 0), Vector3.new(2, 1.6, 1.8), hex("#C9D1D9"))
+	head.Material = Enum.Material.SmoothPlastic
 	head.Parent = model
-	local eye = part({ Name = "Eye", Shape = Enum.PartType.Ball, Size = Vector3.new(0.5, 0.5, 0.5), CFrame = cf * CFrame.new(0, 3.35, 0.65), Color = hex("#5CF2C4"), Material = Enum.Material.Neon, CanCollide = false })
+	part({ Name = "Visor", Size = Vector3.new(1.4, 0.6, 0.2), CFrame = cf * CFrame.new(0, 3.4, 0.82), Color = hex("#22262E"), Material = Enum.Material.Glass, CanCollide = false }).Parent = model
+	local eye = part({ Name = "Eye", Shape = Enum.PartType.Ball, Size = Vector3.new(0.36, 0.36, 0.36), CFrame = cf * CFrame.new(-0.3, 3.4, 0.9), Color = hex("#5CF2C4"), Material = Enum.Material.Neon, CanCollide = false })
 	eye.Parent = model
+	local eye2 = eye:Clone()
+	eye2.CFrame = cf * CFrame.new(0.3, 3.4, 0.9)
+	eye2.Parent = model
+	part({ Name = "Antenna", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.8, 0.12, 0.12), CFrame = cf * CFrame.new(0, 4.4, 0) * UPRIGHT, Color = hex("#3C4048"), Material = Enum.Material.Metal, CanCollide = false }).Parent = model
+	pompom("AntennaBall", cf * CFrame.new(0, 4.9, 0), Vector3.one * 0.5, hex("#E85D75")).Parent = model
 	local wheel = part({ Name = "Wheel", Shape = Enum.PartType.Cylinder, Size = Vector3.new(2, 1, 1), CFrame = cf * CFrame.new(0, 0.5, 0), Color = hex("#3C4048"), Material = Enum.Material.SmoothPlastic, CanCollide = false })
 	wheel.Parent = model
 	for side = -1, 1, 2 do
@@ -316,10 +405,24 @@ local function buildSpool(plot: Model, cf: CFrame, vip: boolean)
 	model.Name = "Spool"
 	local frameColor = if vip then hex("#F2C14E") else hex("#8B5A2B")
 	local material = if vip then Enum.Material.Metal else Enum.Material.Wood
-	part({ Name = "Base", Size = Vector3.new(8, 1, 5), CFrame = cf * CFrame.new(0, 0.5, 0), Color = frameColor, Material = material }).Parent = model
-	for side = -1, 1, 2 do
-		part({ Name = "Post", Size = Vector3.new(0.8, 6, 0.8), CFrame = cf * CFrame.new(side * 3.6, 4, 0), Color = frameColor, Material = material, CanCollide = false }).Parent = model
+	local trim = if vip then hex("#FFF1C1") else hex("#5E3A1C")
+	part({ Name = "Base", Size = Vector3.new(8.4, 1, 5.4), CFrame = cf * CFrame.new(0, 0.6, 0), Color = frameColor, Material = material }).Parent = model
+	part({ Name = "BaseTrim", Size = Vector3.new(8.8, 0.3, 5.8), CFrame = cf * CFrame.new(0, 0.15, 0), Color = trim, Material = material }).Parent = model
+	for sx = -1, 1, 2 do
+		for sz = -1, 1, 2 do
+			pompom("Foot", cf * CFrame.new(sx * 3.7, 0.2, sz * 2.2), Vector3.new(1, 0.5, 1), trim).Parent = model
+		end
 	end
+	for side = -1, 1, 2 do
+		-- A-frame legs either side of the reel.
+		for lean = -1, 1, 2 do
+			part({ Name = "Post", Size = Vector3.new(0.6, 6.2, 0.6), CFrame = cf * CFrame.new(side * 3.6, 3.9, lean * 0.9) * CFrame.Angles(math.rad(lean * 9), 0, 0), Color = frameColor, Material = material, CanCollide = false }).Parent = model
+		end
+		part({ Name = "Hub", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.9, 1.1, 1.1), CFrame = cf * CFrame.new(side * 3.6, 6, 0), Color = trim, Material = Enum.Material.Metal, CanCollide = false }).Parent = model
+	end
+	-- Yarn guide: a little arm and eyelet the incoming thread passes through.
+	part({ Name = "GuideArm", Size = Vector3.new(0.3, 3.4, 0.3), CFrame = cf * CFrame.new(-3.1, 2.4, 2.6) * CFrame.Angles(math.rad(-20), 0, 0), Color = trim, Material = Enum.Material.Metal, CanCollide = false }).Parent = model
+	part({ Name = "GuideEye", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.2, 0.7, 0.7), CFrame = cf * CFrame.new(-3.1, 4, 3.2) * CFrame.Angles(0, math.pi / 2, 0), Color = hex("#F2C14E"), Material = Enum.Material.Metal, CanCollide = false }).Parent = model
 	local axleCF = cf * CFrame.new(0, 6, 0)
 	local spinner = Instance.new("Model")
 	spinner.Name = "Reel"
@@ -328,6 +431,13 @@ local function buildSpool(plot: Model, cf: CFrame, vip: boolean)
 		part({ Name = "Flange", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.4, 5.6, 5.6), CFrame = axleCF * CFrame.new(side * 2.6, 0, 0), Color = frameColor, Material = material, CanCollide = false }).Parent = spinner
 	end
 	part({ Name = "Core", Shape = Enum.PartType.Cylinder, Size = Vector3.new(5, 1.4, 1.4), CFrame = axleCF, Color = hex("#D9C2A3"), Material = Enum.Material.Wood, CanCollide = false }).Parent = spinner
+	-- Crank wheel on the outside of the right flange: spokes and a handle so the spin is easy to read.
+	local wheelCF = axleCF * CFrame.new(3.05, 0, 0)
+	part({ Name = "CrankRim", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.25, 3.2, 3.2), CFrame = wheelCF, Color = trim, Material = Enum.Material.Metal, CanCollide = false }).Parent = spinner
+	for k = 0, 2 do
+		part({ Name = "Spoke", Size = Vector3.new(0.3, 2.9, 0.3), CFrame = wheelCF * CFrame.Angles(k * math.pi / 3, 0, 0) * CFrame.new(0.12, 0, 0), Color = frameColor, Material = material, CanCollide = false }).Parent = spinner
+	end
+	part({ Name = "Handle", Shape = Enum.PartType.Cylinder, Size = Vector3.new(1, 0.4, 0.4), CFrame = wheelCF * CFrame.new(0.6, 1.25, 0), Color = hex("#E85D75"), Material = Enum.Material.SmoothPlastic, CanCollide = false }).Parent = spinner
 	-- The wound yarn: the client grows its diameter with SpoolFill and tints it.
 	local yarn = part({ Name = "Yarn", Shape = Enum.PartType.Cylinder, Size = Vector3.new(4.6, 1.6, 1.6), CFrame = axleCF, Color = hex("#E85D75"), Material = Enum.Material.Fabric, CanCollide = false })
 	yarn:SetAttribute("MinDiameter", 1.6)
@@ -429,11 +539,43 @@ local function buildPlot(index: number): Model
 	part({ Name = "Rug", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.4, 46, 46), CFrame = origin * CFrame.new(0, 0.2, 0) * CFrame.Angles(0, 0, math.pi / 2), Color = hex(palette[index]), Material = Enum.Material.Fabric }).Parent = plot
 	part({ Name = "RugTrim", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.38, 48, 48), CFrame = origin * CFrame.new(0, 0.19, 0) * CFrame.Angles(0, 0, math.pi / 2), Color = hex("#FFFFFF"), Material = Enum.Material.Fabric }).Parent = plot
 
-	local pedestal = part({ Name = "Pedestal", Shape = Enum.PartType.Cylinder, Size = Vector3.new(2.4, 13, 13), CFrame = origin * CFrame.new(0, 1.6, PEDESTAL_Z) * CFrame.Angles(0, 0, math.pi / 2), Color = hex("#FFF6EE"), Material = Enum.Material.SmoothPlastic })
+	-- Layered pedestal: wooden plinth, knitted band, plush cushion with a piped rim.
+	local pc = origin * CFrame.new(0, 0, PEDESTAL_Z)
+	part({ Name = "Plinth", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.8, 14.6, 14.6), CFrame = pc * CFrame.new(0, 0.6, 0) * UPRIGHT, Color = hex("#8B5A2B"), Material = Enum.Material.Wood }).Parent = plot
+	local pedestal = part({ Name = "Pedestal", Shape = Enum.PartType.Cylinder, Size = Vector3.new(1.6, 13, 13), CFrame = pc * CFrame.new(0, 1.6, 0) * UPRIGHT, Color = hex("#FFF6EE"), Material = Enum.Material.Fabric })
 	pedestal.Parent = plot
-	part({ Name = "PedestalBand", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.6, 13.4, 13.4), CFrame = origin * CFrame.new(0, 2.5, PEDESTAL_Z) * CFrame.Angles(0, 0, math.pi / 2), Color = hex("#E85D75"), Material = Enum.Material.Fabric }).Parent = plot
+	part({ Name = "PedestalBand", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.6, 13.4, 13.4), CFrame = pc * CFrame.new(0, 2.2, 0) * UPRIGHT, Color = hex("#E85D75"), Material = Enum.Material.Fabric }).Parent = plot
+	pompom("Cushion", pc * CFrame.new(0, 2.55, 0), Vector3.new(12.4, 0.9, 12.4), hex(palette[index]):Lerp(hex("#FFFFFF"), 0.35)).Parent = plot
+	-- Piped rim: small knitted bobbles around the edge of the cushion.
+	for k = 1, 20 do
+		local a = k / 20 * math.pi * 2
+		pompom("Bobble", pc * CFrame.new(math.cos(a) * 6.4, 2.45, math.sin(a) * 6.4), Vector3.one * 0.7, if k % 2 == 0 then hex("#E85D75") else hex("#FFF6EE")).Parent = plot
+	end
+
+	-- Cosy decor: a yarn basket with knitting needles and a warm floor lamp.
+	local basketCF = origin * CFrame.new(-14, 0, 15)
+	part({ Name = "Basket", Shape = Enum.PartType.Cylinder, Size = Vector3.new(2.2, 4, 4), CFrame = basketCF * CFrame.new(0, 1.1, 0) * UPRIGHT, Color = hex("#C68B59"), Material = Enum.Material.Wood }).Parent = plot
+	part({ Name = "BasketRim", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.35, 4.3, 4.3), CFrame = basketCF * CFrame.new(0, 2.2, 0) * UPRIGHT, Color = hex("#8B5A2B"), Material = Enum.Material.Wood }).Parent = plot
+	yarnBall(plot, basketCF * CFrame.new(-0.7, 2.6, 0.3), 1.7, hex("#4F8FE8"))
+	yarnBall(plot, basketCF * CFrame.new(0.8, 2.5, -0.4), 1.5, hex("#F2C14E"))
+	yarnBall(plot, basketCF * CFrame.new(0.1, 2.9, 0.9), 1.3, hex("#8FD694"))
+	for k = -1, 1, 2 do
+		part({ Name = "Needle", Shape = Enum.PartType.Cylinder, Size = Vector3.new(4, 0.16, 0.16), CFrame = basketCF * CFrame.new(k * 0.4, 3.6, -0.5) * CFrame.Angles(0, 0, math.pi / 2 + k * 0.35), Color = hex("#D9D9D9"), Material = Enum.Material.Metal, CanCollide = false }).Parent = plot
+		pompom("NeedleCap", basketCF * CFrame.new(k * 0.4 - k * 0.68, 5.45, -0.5), Vector3.one * 0.4, hex("#E85D75")).Parent = plot
+	end
+	local lampCF = origin * CFrame.new(11, 0, 15)
+	part({ Name = "LampFoot", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.4, 2.4, 2.4), CFrame = lampCF * CFrame.new(0, 0.2, 0) * UPRIGHT, Color = hex("#5E3A1C"), Material = Enum.Material.Wood }).Parent = plot
+	part({ Name = "LampPole", Shape = Enum.PartType.Cylinder, Size = Vector3.new(9, 0.35, 0.35), CFrame = lampCF * CFrame.new(0, 4.7, 0) * UPRIGHT, Color = hex("#5E3A1C"), Material = Enum.Material.Wood }).Parent = plot
+	local shade = part({ Name = "LampShade", Shape = Enum.PartType.Cylinder, Size = Vector3.new(2, 3, 3), CFrame = lampCF * CFrame.new(0, 9.4, 0) * UPRIGHT, Color = hex("#FFE3B3"), Material = Enum.Material.Fabric, CanCollide = false, Transparency = 0.15 })
+	shade.Parent = plot
+	local bulb = Instance.new("PointLight")
+	bulb.Color = hex("#FFCF99")
+	bulb.Brightness = 1.4
+	bulb.Range = 18
+	bulb.Shadows = false
+	bulb.Parent = shade
 	-- Turntable glow under the object.
-	local glow = part({ Name = "Glow", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.1, 11, 11), CFrame = origin * CFrame.new(0, 2.85, PEDESTAL_Z) * CFrame.Angles(0, 0, math.pi / 2), Color = hex("#FFE3F1"), Material = Enum.Material.Neon, CanCollide = false, Transparency = 0.5 })
+	local glow = part({ Name = "Glow", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.08, 10, 10), CFrame = origin * CFrame.new(0, 3.02, PEDESTAL_Z) * CFrame.Angles(0, 0, math.pi / 2), Color = hex("#FFE3F1"), Material = Enum.Material.Neon, CanCollide = false, Transparency = 0.5 })
 	glow.Parent = plot
 
 	local sign = part({ Name = "Sign", Size = Vector3.new(14, 3.2, 0.6), CFrame = origin * CFrame.new(0, 2.2, -21) * CFrame.Angles(math.rad(12), 0, 0), Color = hex("#8B5A2B"), Material = Enum.Material.Wood })

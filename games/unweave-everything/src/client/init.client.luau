@@ -7,6 +7,7 @@ local order = {
 	"State",
 	"InputController",
 	"WorkstationVisuals",
+	"CharacterAnimator",
 	"AudioController",
 	"UIController",
 }

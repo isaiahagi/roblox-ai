@@ -2,12 +2,16 @@
 -- Client-side presentation of every workstation. Purely cosmetic: the server owns progress.
 --
 -- For each plot this animates:
---   * the knitted object: completed rows vanish, the current row shrinks from the top while a
---     loose thread walks around it, decorations pop off with their row, the whole object
---     wobbles gently while being pulled and springs in when it first appears;
---   * the thread: a curved Beam from the exit point to the spool, with yarn "beads" sliding
---     along it and fluff particles at the exit point;
---   * the spool: spins with the pull rate and its wound yarn grows with SpoolFill;
+--   * the knitted object: it drops onto the pedestal with a squash-and-stretch landing; the
+--     current row shrinks from the top while a loose thread walks around it; finished rows
+--     "unzip" (hop, twist and shrink away) instead of vanishing; while pulled the object leans
+--     towards the spool and gives a little tug every beat; on completion the remaining rows
+--     cascade away top to bottom with a shockwave and confetti;
+--   * the thread: a curved Beam from the exit point to the spool. It hangs slack and droops
+--     while idle and goes taut and vibrates while pulled. Yarn "beads" slide along it and fluff
+--     particles drift off the exit point;
+--   * the spool: spins with the pull rate, its wound yarn grows with SpoolFill and wobbles as
+--     thread arrives, and it "gulps" (burst + reverse kick) when the spool is sold;
 --   * equipment spinners and the Bobbin Bot.
 -- The local player's object is predicted ahead of the 10 Hz server updates so it feels instant.
 
@@ -25,9 +29,14 @@ local player = Players.LocalPlayer
 
 local WorkstationVisuals = {}
 
-local BEADS = 6
-local SPAWN_TIME = 0.7
+local BEADS = 7
+local SPAWN_TIME = 0.85
+local SPAWN_FALL = 0.38 -- fraction of SPAWN_TIME spent falling; the rest is the landing squash
+local SPAWN_HEIGHT = 7
+local UNZIP_TIME = 0.26
+local CASCADE_STEP = 0.035 -- delay between rows when an object completes
 local VIEW_DISTANCE = 260 -- plots further than this from the camera skip per-frame work
+local CONFETTI = { "#E85D75", "#F2C14E", "#4F8FE8", "#8FD694", "#B57BFF", "#FF8C42" }
 
 type RowPart = {
 	part: BasePart,
@@ -37,6 +46,15 @@ type RowPart = {
 	isDeco: boolean,
 }
 
+type Dying = {
+	part: BasePart,
+	start: number,
+	cf: CFrame,
+	size: Vector3,
+	spin: number,
+	drift: Vector3,
+}
+
 type View = {
 	plot: Model,
 	serial: number,
@@ -44,15 +62,19 @@ type View = {
 	object: KnitObject.KnitObject?,
 	stages: { { RowPart } },
 	allParts: { RowPart },
-	hiddenUpTo: number, -- stages < this are hidden
+	hiddenUpTo: number, -- stages < this are hidden (or unzipping)
+	dying: { Dying },
 	display: number,
 	lastAttr: number,
 	lastAttrTime: number,
 	spawnStart: number,
+	landed: boolean,
 	completing: boolean,
 	wobble: number,
 	pullBlend: number,
+	tug: number,
 	threadColor: Color3,
+	spoolDir: Vector3,
 	-- thread
 	att0: Attachment,
 	att1: Attachment,
@@ -65,6 +87,8 @@ type View = {
 	reelParts: { { part: BasePart, base: CFrame } },
 	reelAxis: CFrame,
 	reelAngle: number,
+	reelKick: number,
+	lastFill: number,
 	yarn: BasePart?,
 	yarnColor: Color3,
 	-- equipment / bot
@@ -72,6 +96,7 @@ type View = {
 	bot: Model?,
 	botBase: CFrame,
 	glow: BasePart?,
+	glowFlash: number,
 	highlight: Highlight?,
 	settle: boolean,
 	warned: boolean,
@@ -89,15 +114,14 @@ local function pivotOf(plot: Model): CFrame
 	return origin * CFrame.new(0, 2.9, 8) * CFrame.Angles(0, math.pi, 0)
 end
 
-local function backOut(t: number): number
-	local c1, c3 = 1.70158, 2.70158
-	local x = t - 1
-	return 1 + c3 * x * x * x + c1 * x * x
+local function easeOutCubic(t: number): number
+	local u = 1 - t
+	return 1 - u * u * u
 end
 
 ---------------------------------------------------------------- effects
 
-local function burst(position: Vector3, color: Color3, count: number, size: number)
+local function holderAt(position: Vector3): Part
 	local holder = Instance.new("Part")
 	holder.Anchored = true
 	holder.CanCollide = false
@@ -106,6 +130,11 @@ local function burst(position: Vector3, color: Color3, count: number, size: numb
 	holder.Transparency = 1
 	holder.Size = Vector3.new(0.2, 0.2, 0.2)
 	holder.Position = position
+	return holder
+end
+
+local function burst(position: Vector3, color: Color3, count: number, size: number)
+	local holder = holderAt(position)
 	local emitter = Instance.new("ParticleEmitter")
 	emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
 	emitter.Color = ColorSequence.new(color, Color3.new(1, 1, 1))
@@ -128,11 +157,103 @@ local function burst(position: Vector3, color: Color3, count: number, size: numb
 	end)
 end
 
+-- Soft puffs of lint that roll outwards along the pedestal when an object lands.
+local function dust(position: Vector3, radius: number, count: number)
+	local holder = holderAt(position)
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	emitter.Color = ColorSequence.new(Color3.fromHex("#FFF6EE"))
+	emitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.35),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	emitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, radius * 0.25),
+		NumberSequenceKeypoint.new(1, radius * 0.6),
+	})
+	emitter.Lifetime = NumberRange.new(0.5, 0.8)
+	emitter.Speed = NumberRange.new(radius * 2, radius * 3.5)
+	emitter.SpreadAngle = Vector2.new(180, 4)
+	emitter.EmissionDirection = Enum.NormalId.Top
+	emitter.Drag = 5
+	emitter.Rotation = NumberRange.new(0, 360)
+	emitter.RotSpeed = NumberRange.new(-60, 60)
+	emitter.Rate = 0
+	emitter.Parent = holder
+	-- Spread angle around Y: tip the holder so "Top" is horizontal and spin it each emit.
+	holder.Parent = effectsFolder
+	for i = 1, 6 do
+		holder.CFrame = CFrame.new(position) * CFrame.Angles(0, i / 6 * math.pi * 2, 0) * CFrame.Angles(math.pi / 2, 0, 0)
+		emitter:Emit(math.max(1, math.floor(count / 6)))
+	end
+	task.delay(1, function()
+		holder:Destroy()
+	end)
+end
+
+-- Multicolour confetti fountain for completions.
+local function confetti(position: Vector3, count: number, power: number)
+	local holder = holderAt(position)
+	for _, hex in CONFETTI do
+		local emitter = Instance.new("ParticleEmitter")
+		emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+		emitter.Color = ColorSequence.new(Color3.fromHex(hex))
+		emitter.LightEmission = 0.25
+		emitter.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.45 * power),
+			NumberSequenceKeypoint.new(0.8, 0.35 * power),
+			NumberSequenceKeypoint.new(1, 0),
+		})
+		emitter.Lifetime = NumberRange.new(1.1, 1.8)
+		emitter.Speed = NumberRange.new(14 * power, 26 * power)
+		emitter.SpreadAngle = Vector2.new(40, 40)
+		emitter.EmissionDirection = Enum.NormalId.Top
+		emitter.Drag = 2.2
+		emitter.Acceleration = Vector3.new(0, -22, 0)
+		emitter.Rotation = NumberRange.new(0, 360)
+		emitter.RotSpeed = NumberRange.new(-300, 300)
+		emitter.Rate = 0
+		emitter.Parent = holder
+		emitter:Emit(math.max(2, math.floor(count / #CONFETTI)))
+	end
+	holder.Parent = effectsFolder
+	task.delay(2.2, function()
+		holder:Destroy()
+	end)
+end
+
+-- A flat neon ring that races outwards across the pedestal and fades.
+local function shockwave(cf: CFrame, color: Color3, from: number, to: number)
+	local ring = Instance.new("Part")
+	ring.Name = "Shockwave"
+	ring.Shape = Enum.PartType.Cylinder
+	ring.Anchored = true
+	ring.CanCollide = false
+	ring.CanQuery = false
+	ring.CanTouch = false
+	ring.CastShadow = false
+	ring.Material = Enum.Material.Neon
+	ring.Color = color
+	ring.Transparency = 0.15
+	ring.Size = Vector3.new(0.15, from, from)
+	ring.CFrame = cf * CFrame.Angles(0, 0, math.pi / 2)
+	ring.Parent = effectsFolder
+	local tween = TweenService:Create(ring, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.05, to, to),
+		Transparency = 1,
+	})
+	tween:Play()
+	tween.Completed:Once(function()
+		ring:Destroy()
+	end)
+end
+
 ---------------------------------------------------------------- object
 
 local function collectObject(view: View)
 	table.clear(view.stages)
 	table.clear(view.allParts)
+	table.clear(view.dying)
 	local display = view.plot:FindFirstChild("Display")
 	local model = display and display:FindFirstChildOfClass("Model")
 	view.model = model
@@ -159,18 +280,32 @@ local function collectObject(view: View)
 			end
 		end
 	end
+	-- Hide the fresh model until the first animated frame places it high above the pedestal.
+	if os.clock() - view.spawnStart < SPAWN_TIME then
+		for _, row in view.allParts do
+			row.part.LocalTransparencyModifier = 1
+		end
+	end
 	if view.highlight then
 		view.highlight.Adornee = model
 	end
 end
 
--- Places a row given a shrink factor (1 = whole, 0 = gone) relative to `pivot`.
-local function rowCFrameAndSize(row: RowPart, pivot: CFrame, shrink: number, scale: number): (CFrame, Vector3)
+-- Places a row relative to `pivot`. `shrink` (1 = whole, 0 = gone) eats the row from the top;
+-- `sxz`/`sy` scale the whole object horizontally/vertically about its base (squash and stretch).
+local function rowCFrameAndSize(row: RowPart, pivot: CFrame, shrink: number, sxz: number, sy: number): (CFrame, Vector3)
 	local offset = row.baseOffset
 	local size = row.baseSize
-	if scale ~= 1 then
-		offset = CFrame.new(offset.Position * scale) * offset.Rotation
-		size *= scale
+	if sxz ~= 1 or sy ~= 1 then
+		local p = offset.Position
+		offset = CFrame.new(p.X * sxz, p.Y * sy, p.Z * sxz) * offset.Rotation
+		if row.axis == "X" then
+			size = Vector3.new(size.X * sy, size.Y * sxz, size.Z * sxz)
+		elseif row.isDeco then
+			size *= (sxz + sy) * 0.5
+		else
+			size = Vector3.new(size.X * sxz, size.Y * sy, size.Z * sxz)
+		end
 	end
 	if shrink >= 1 or row.isDeco then
 		return pivot * offset, size
@@ -187,18 +322,68 @@ local function rowCFrameAndSize(row: RowPart, pivot: CFrame, shrink: number, sca
 	end
 end
 
-local function setHidden(view: View, upTo: number)
-	-- Hide every stage below `upTo`, show the rest. Pops a puff for each newly finished row.
+-- Starts the "unzip" of one finished row: it hops up, twists towards the spool and shrinks away.
+local function unzipRow(view: View, rows: { RowPart }, delay: number)
+	local now = os.clock()
+	for i, row in rows do
+		local part = row.part
+		if part.Transparency >= 1 then
+			continue
+		end
+		table.insert(view.dying, {
+			part = part,
+			start = now + delay,
+			cf = part.CFrame,
+			size = part.Size,
+			spin = (if i % 2 == 0 then 1 else -1) * (1.6 + (i % 3) * 0.4),
+			drift = view.spoolDir * (1.2 + (i % 4) * 0.25),
+		})
+	end
+end
+
+local function setHidden(view: View, upTo: number, cascade: boolean)
+	-- Rows below `upTo` unzip away; rows from `upTo` up are shown. Pops a puff per finished row.
 	if upTo == view.hiddenUpTo then
 		return
 	end
 	local mine = isMine(view.plot)
-	for stage, rows in view.stages do
-		local hidden = stage < upTo
-		for _, row in rows do
-			row.part.Transparency = if hidden then 1 else 0
+	if upTo < view.hiddenUpTo then
+		-- Server corrected us backwards (Re-Spin, reset): restore instantly.
+		table.clear(view.dying)
+		for stage, rows in view.stages do
+			if stage >= upTo then
+				for _, row in rows do
+					row.part.Transparency = 0
+				end
+			end
 		end
-		if hidden and stage >= view.hiddenUpTo and upTo - view.hiddenUpTo <= 3 then
+		view.hiddenUpTo = upTo
+		view.settle = true
+		return
+	end
+	if not view.landed then
+		-- Joining an object part-way through (or before it lands): hide finished rows instantly.
+		for stage = view.hiddenUpTo, upTo - 1 do
+			local rows = view.stages[stage]
+			if rows then
+				for _, row in rows do
+					row.part.Transparency = 1
+				end
+			end
+		end
+		view.hiddenUpTo = upTo
+		return
+	end
+	local burstBudget = 3
+	for stage = view.hiddenUpTo, upTo - 1 do
+		local rows = view.stages[stage]
+		if not rows then
+			continue
+		end
+		local delay = if cascade then (stage - view.hiddenUpTo) * CASCADE_STEP else 0
+		unzipRow(view, rows, delay)
+		if not cascade and burstBudget > 0 then
+			burstBudget -= 1
 			local first = rows[1]
 			if first then
 				burst(first.part.Position, first.part.Color, if mine then 10 else 4, 0.35)
@@ -209,6 +394,34 @@ local function setHidden(view: View, upTo: number)
 		end
 	end
 	view.hiddenUpTo = upTo
+end
+
+local function updateDying(view: View, now: number, parts: { BasePart }, cframes: { CFrame })
+	local i = 1
+	while i <= #view.dying do
+		local d = view.dying[i]
+		local t = (now - d.start) / UNZIP_TIME
+		if t < 0 then
+			i += 1
+			continue
+		end
+		if t >= 1 or not d.part.Parent then
+			d.part.Transparency = 1
+			d.part.LocalTransparencyModifier = 0
+			view.dying[i] = view.dying[#view.dying]
+			view.dying[#view.dying] = nil
+			continue
+		end
+		local e = easeOutCubic(t)
+		local hop = math.sin(t * math.pi) * 0.9 + e * 0.6
+		local shrink = 1 - t * t
+		local pos = d.cf.Position + Vector3.new(0, hop, 0) + d.drift * e
+		d.part.Size = d.size * math.max(0.02, shrink)
+		d.part.LocalTransparencyModifier = math.max(0, (t - 0.55) / 0.45)
+		table.insert(parts, d.part)
+		table.insert(cframes, CFrame.new(pos) * CFrame.Angles(0, d.spin * e, 0) * d.cf.Rotation)
+		i += 1
+	end
 end
 
 ---------------------------------------------------------------- thread
@@ -225,7 +438,7 @@ local function makeThread(view: View)
 	local beam = Instance.new("Beam")
 	beam.Attachment0 = view.att0
 	beam.Attachment1 = view.att1
-	beam.Segments = 28
+	beam.Segments = 32
 	beam.Width0 = 0.22
 	beam.Width1 = 0.22
 	beam.FaceCamera = true
@@ -245,6 +458,8 @@ local function makeThread(view: View)
 	fluff.Drag = 3
 	fluff.Acceleration = Vector3.new(0, -4, 0)
 	fluff.LightEmission = 0.3
+	fluff.Rotation = NumberRange.new(0, 360)
+	fluff.RotSpeed = NumberRange.new(-120, 120)
 	fluff.Parent = view.att0
 	view.fluff = fluff
 
@@ -270,6 +485,11 @@ local function bezier(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: num
 	return p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)
 end
 
+local function axisFrame(position: Vector3, axis: Vector3, side: Vector3): CFrame
+	local c = axis:Cross(side)
+	return CFrame.fromMatrix(position, axis, if c.Magnitude > 0.01 then c.Unit else Vector3.zAxis)
+end
+
 ---------------------------------------------------------------- spool, equipment, bot
 
 local function collectFixtures(view: View)
@@ -288,6 +508,8 @@ local function collectFixtures(view: View)
 			end
 		end
 		view.yarn = reel:FindFirstChild("Yarn") :: BasePart?
+		local flat = (view.reelAxis.Position - pivotOf(plot).Position) * Vector3.new(1, 0, 1)
+		view.spoolDir = if flat.Magnitude > 0.01 then flat.Unit else Vector3.xAxis
 	end
 
 	table.clear(view.spinners)
@@ -316,6 +538,29 @@ end
 
 ---------------------------------------------------------------- per-view lifecycle
 
+local function onCompleted(view: View)
+	local plot = view.plot
+	local object = view.object
+	view.completing = true
+	local mine = isMine(plot)
+	local pivot = pivotOf(plot)
+	local height = if object then object.height else 3
+	local stageCount = if object then #object.stages else 0
+	-- Remaining rows cascade off top to bottom.
+	setHidden(view, stageCount + 1, true)
+	view.glowFlash = 1
+	burst(pivot.Position + Vector3.new(0, height * 0.5, 0), view.threadColor, if mine then 50 else 16, 0.9)
+	local radius = if object then math.max(4, object.scale * 2.5) else 6
+	task.delay(math.min(0.5, stageCount * CASCADE_STEP), function()
+		shockwave(pivot * CFrame.new(0, 0.15, 0), view.threadColor:Lerp(Color3.new(1, 1, 1), 0.4), 2, 26 + radius)
+		if mine then
+			confetti(pivot.Position + Vector3.new(0, 1, 0), 90, 1)
+		else
+			confetti(pivot.Position + Vector3.new(0, 1, 0), 30, 0.8)
+		end
+	end)
+end
+
 local function newView(plot: Model): View
 	local view: View = {
 		plot = plot,
@@ -325,14 +570,18 @@ local function newView(plot: Model): View
 		stages = {},
 		allParts = {},
 		hiddenUpTo = 1,
+		dying = {},
 		display = 0,
 		lastAttr = 0,
 		lastAttrTime = 0,
 		spawnStart = 0,
+		landed = true,
 		completing = false,
 		wobble = 0,
 		pullBlend = 0,
+		tug = 0,
 		threadColor = Color3.new(1, 1, 1),
+		spoolDir = Vector3.xAxis,
 		att0 = nil :: any,
 		att1 = nil :: any,
 		beam = nil :: any,
@@ -343,12 +592,15 @@ local function newView(plot: Model): View
 		reelParts = {},
 		reelAxis = CFrame.identity,
 		reelAngle = 0,
+		reelKick = 0,
+		lastFill = 0,
 		yarn = nil,
 		yarnColor = Color3.fromHex("#E85D75"),
 		spinners = {},
 		bot = nil,
 		botBase = CFrame.identity,
 		glow = nil,
+		glowFlash = 0,
 		highlight = nil,
 		settle = false,
 		warned = false,
@@ -366,6 +618,7 @@ local function newView(plot: Model): View
 		view.hiddenUpTo = 1
 		view.completing = false
 		view.spawnStart = os.clock()
+		view.landed = false
 		-- The model arrives with or slightly after the attribute; collect on the next frames.
 		task.defer(collectObject, view)
 	end
@@ -378,10 +631,7 @@ local function newView(plot: Model): View
 		if plot:GetAttribute("CompletedSerial") ~= view.serial or view.completing then
 			return
 		end
-		view.completing = true
-		local pivot = pivotOf(plot)
-		local height = if view.object then view.object.height else 3
-		burst(pivot.Position + Vector3.new(0, height * 0.5, 0), view.threadColor, if isMine(plot) then 60 else 20, 0.9)
+		onCompleted(view)
 	end)
 	local display = plot:WaitForChild("Display")
 	display.ChildAdded:Connect(function()
@@ -416,6 +666,31 @@ local function newView(plot: Model): View
 	return view
 end
 
+local function hideThread(view: View)
+	view.beam.Transparency = NumberSequence.new(1)
+	view.fluff.Rate = 0
+	for _, bead in view.beads do
+		bead.Transparency = 1
+	end
+end
+
+-- Returns horizontal/vertical scale and the extra drop height for the spawn animation.
+local function spawnPose(t: number): (number, number, number)
+	if t >= 1 then
+		return 1, 1, 0
+	end
+	if t < SPAWN_FALL then
+		-- Falling: accelerate down, stretched tall and thin, growing in from 60% size.
+		local f = t / SPAWN_FALL
+		local grow = 0.6 + 0.4 * f
+		return grow * 0.88, grow * 1.18, SPAWN_HEIGHT * (1 - f * f)
+	end
+	-- Landing: a damped squash-and-stretch wobble.
+	local l = (t - SPAWN_FALL) / (1 - SPAWN_FALL)
+	local amount = -0.26 * math.exp(-4.5 * l) * math.cos(l * math.pi * 3.2)
+	return 1 - amount * 0.55, 1 + amount, 0
+end
+
 local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 	local plot = view.plot
 	local origin = plot:GetAttribute("Origin") :: CFrame
@@ -427,11 +702,7 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 	local threads = math.max(1, (plot:GetAttribute("ThreadsTotal") or 1) :: number)
 
 	if not owned or far then
-		view.beam.Transparency = NumberSequence.new(1)
-		view.fluff.Rate = 0
-		for _, bead in view.beads do
-			bead.Transparency = 1
-		end
+		hideThread(view)
 		return
 	end
 
@@ -452,32 +723,49 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 
 	view.pullBlend += ((if pulling then 1 else 0) - view.pullBlend) * (1 - math.exp(-8 * dt))
 	view.wobble += dt * (6 + rate * 0.02)
+	-- A "tug" every beat while pulling: sharp in, soft release.
+	local beat = (view.wobble * 0.5) % 1
+	view.tug = if beat < 0.15 then beat / 0.15 else math.max(0, 1 - (beat - 0.15) / 0.5)
 
 	local object = view.object
 	local pivot = pivotOf(plot)
 	local stageIndex, inner = 1, 0
+	local movedParts: { BasePart } = {}
+	local movedCFrames: { CFrame } = {}
 	if object and view.model and #view.allParts > 0 then
 		stageIndex, inner = KnitObject.stageAt(object, view.display)
-		if view.completing or view.display >= 0.9999 then
-			setHidden(view, #object.stages + 1)
-		else
-			setHidden(view, stageIndex)
+		if not view.completing then
+			setHidden(view, if view.display >= 0.9999 then #object.stages + 1 else stageIndex, false)
 		end
 
-		-- Spawn spring + pulling wobble applied around the pedestal.
+		-- Spawn drop + landing squash, then pull squash/lean, all about the pedestal.
 		local spawnT = math.clamp((now - view.spawnStart) / SPAWN_TIME, 0, 1)
-		local scale = if spawnT < 1 then math.max(0.01, backOut(spawnT)) else 1
-		local wob = view.pullBlend * 0.035
-		local wobble = CFrame.Angles(math.sin(view.wobble * 1.7) * wob, math.sin(view.wobble * 0.6) * wob * 0.5, math.cos(view.wobble * 1.3) * wob)
-		local spin = if spawnT < 1 then CFrame.Angles(0, (1 - spawnT) * 1.5, 0) else CFrame.identity
-		local objectPivot = pivot * wobble * spin
+		local sxz, sy, lift = spawnPose(spawnT)
+		if not view.landed and spawnT >= SPAWN_FALL then
+			view.landed = true
+			local footprint = math.max(2, object.scale * 2)
+			dust(pivot.Position + Vector3.new(0, 0.2, 0), footprint, if mine then 24 else 10)
+			view.glowFlash = math.max(view.glowFlash, 0.5)
+			if mine then
+				State.emit("ObjectLanded")
+			end
+		end
+		local squash = view.tug * view.pullBlend * 0.045
+		sy *= 1 - squash
+		sxz *= 1 + squash * 0.5
+		local leanAxis = pivot:VectorToObjectSpace(Vector3.yAxis:Cross(view.spoolDir))
+		local leanAngle = view.pullBlend * (0.035 + view.tug * 0.04)
+		local lean = if leanAxis.Magnitude > 0.01 then CFrame.fromAxisAngle(leanAxis.Unit, leanAngle) else CFrame.identity
+		local wob = view.pullBlend * 0.02
+		local wobble = CFrame.Angles(math.sin(view.wobble * 1.7) * wob, 0, math.cos(view.wobble * 1.3) * wob)
+		local spin = if spawnT < 1 then CFrame.Angles(0, (1 - easeOutCubic(spawnT)) * 2.2, 0) else CFrame.identity
+		local objectPivot = pivot * CFrame.new(0, lift, 0) * lean * wobble * spin
 		-- Move every row while animating, plus one settle frame afterwards to land exactly.
 		local animating = spawnT < 1 or view.pullBlend > 0.01
 		local moveAll = animating or view.settle
 		view.settle = animating
-		local parts: { BasePart } = {}
-		local cframes: { CFrame } = {}
-		for stage = math.max(stageIndex, 1), #object.stages do
+		local firstVisible = if view.completing then #object.stages + 1 else math.max(stageIndex, 1)
+		for stage = firstVisible, #object.stages do
 			local rows = view.stages[stage]
 			if not rows then
 				continue
@@ -488,29 +776,33 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 			local shrink = if stage == stageIndex then 1 - inner * 0.94 else 1
 			for _, row in rows do
 				if row.isDeco and stage == stageIndex and inner > 0.35 then
-					row.part.Transparency = 1
+					if row.part.Transparency < 1 then
+						-- Decorations pop off with a little burst instead of blinking out.
+						burst(row.part.Position, row.part.Color, if mine then 6 else 2, 0.25)
+						row.part.Transparency = 1
+					end
 					continue
 				end
-				local cf, size = rowCFrameAndSize(row, objectPivot, shrink, scale)
+				local cf, size = rowCFrameAndSize(row, objectPivot, shrink, sxz, sy)
 				if row.part.Size ~= size then
 					row.part.Size = size
 				end
-				table.insert(parts, row.part)
-				table.insert(cframes, cf)
+				if row.part.LocalTransparencyModifier ~= 0 then
+					row.part.LocalTransparencyModifier = 0
+				end
+				table.insert(movedParts, row.part)
+				table.insert(movedCFrames, cf)
 			end
-		end
-		if #parts > 0 then
-			Workspace:BulkMoveTo(parts, cframes, Enum.BulkMoveMode.FireCFrameChanged)
 		end
 
 		-- Thread exit point on the current row.
-		local stage = object.stages[stageIndex]
+		local stage = object.stages[math.min(stageIndex, #object.stages)]
 		local exitLocal = KnitObject.threadExit(stage, inner)
-		local exitWorld = objectPivot * Vector3.new(exitLocal[1] * scale, exitLocal[2] * scale, exitLocal[3] * scale)
+		local exitWorld = objectPivot * Vector3.new(exitLocal[1] * sxz, exitLocal[2] * sy, exitLocal[3] * sxz)
 		view.threadColor = Color3.fromHex(stage.color)
 
 		local yarn = view.yarn
-		if yarn then
+		if yarn and spawnT >= SPAWN_FALL then
 			local radius = yarn.Size.Y * 0.5
 			local intake = view.reelAxis.Position + Vector3.new(0, radius, 0)
 			local p0, p3 = exitWorld, intake
@@ -519,13 +811,18 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 			local dir = if flat.Magnitude > 0.01 then flat.Unit else Vector3.xAxis
 			local up = Vector3.yAxis
 			local dist = delta.Magnitude
-			local sway = math.sin(now * 5) * 0.15 * view.pullBlend
-			local axis0 = (dir + up * (1.0 + sway)).Unit
-			local axis1 = (dir - up * 0.5).Unit
-			view.att0.WorldCFrame = CFrame.fromMatrix(p0, axis0, axis0:Cross(dir).Magnitude > 0.01 and axis0:Cross(dir).Unit or Vector3.zAxis)
-			view.att1.WorldCFrame = CFrame.fromMatrix(p3, axis1, axis1:Cross(dir).Magnitude > 0.01 and axis1:Cross(dir).Unit or Vector3.zAxis)
-			local c0 = dist * 0.32
-			local c1 = dist * 0.28
+			local blend = view.pullBlend
+			-- Slack: the thread leaves the object sideways and sags into a deep droop.
+			-- Taut: it leaves upwards in a tight arc and vibrates with the pull.
+			local buzz = math.sin(now * 47) * 0.06 * blend + math.sin(now * 5) * 0.1 * blend
+			local slack0 = (dir * 0.6 - up * 0.8).Unit
+			local taut0 = (dir + up * (1 + buzz)).Unit
+			local axis0 = slack0:Lerp(taut0, blend).Unit
+			local axis1 = (dir - up * (0.9 - 0.45 * blend)).Unit
+			view.att0.WorldCFrame = axisFrame(p0, axis0, dir)
+			view.att1.WorldCFrame = axisFrame(p3, axis1, dir)
+			local c0 = dist * (0.42 - 0.12 * blend) * (1 + view.tug * blend * 0.05)
+			local c1 = dist * (0.36 - 0.1 * blend)
 			view.beam.CurveSize0 = c0
 			view.beam.CurveSize1 = c1
 			local width = math.clamp(0.14 + object.scale * 0.05, 0.16, 0.6)
@@ -533,44 +830,54 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 			view.beam.Width1 = width * 0.8
 			local yarnColor = yarn.Color
 			view.beam.Color = ColorSequence.new(view.threadColor, yarnColor)
-			local alpha = 1 - math.clamp(view.pullBlend * 1.4, 0, 1) * (if view.completing then 0 else 1)
 			-- Keep a faint loose thread visible even when idle so players see where to pull.
-			alpha = math.min(alpha, if view.completing then 1 else 0.55)
+			local alpha = if view.completing then 1 else 0.5 - blend * 0.5
 			view.beam.Transparency = NumberSequence.new(alpha)
 
-			-- Yarn beads sliding along the curve.
+			-- Yarn beads sliding along the curve, bunching up slightly near the spool.
 			local p1 = p0 + axis0 * c0
 			local p2 = p3 - axis1 * c1
-			view.beadPhase = (view.beadPhase + dt * (0.6 + math.min(rate / threads, 2) * 1.5) * view.pullBlend) % 1
+			view.beadPhase = (view.beadPhase + dt * (0.6 + math.min(rate / threads, 2) * 1.5) * blend) % 1
 			local beadSize = math.clamp(width * 2.2, 0.35, 1.2)
 			for i, bead in view.beads do
-				if view.pullBlend < 0.05 or view.completing then
+				if blend < 0.05 or view.completing then
 					bead.Transparency = 1
 				else
 					local t = (view.beadPhase + (i - 1) / BEADS) % 1
-					bead.CFrame = CFrame.new(bezier(p0, p1, p2, p3, t))
-					bead.Size = Vector3.new(beadSize, beadSize, beadSize)
+					local eased = t * t * (3 - 2 * t) * 0.35 + t * 0.65
+					local s = beadSize * (0.75 + 0.25 * math.sin(t * math.pi))
+					bead.CFrame = CFrame.new(bezier(p0, p1, p2, p3, eased))
+					bead.Size = Vector3.new(s, s, s)
 					bead.Color = view.threadColor:Lerp(yarnColor, t)
-					bead.Transparency = 1 - view.pullBlend
+					bead.Transparency = 1 - blend
 				end
 			end
 			view.fluff.Color = ColorSequence.new(view.threadColor)
 			view.fluff.Rate = if pulling and not view.completing then (if mine then 18 else 6) else 0
+		else
+			hideThread(view)
 		end
 	else
-		view.beam.Transparency = NumberSequence.new(1)
-		view.fluff.Rate = 0
-		for _, bead in view.beads do
-			bead.Transparency = 1
-		end
+		hideThread(view)
+	end
+	updateDying(view, now, movedParts, movedCFrames)
+	if #movedParts > 0 then
+		Workspace:BulkMoveTo(movedParts, movedCFrames, Enum.BulkMoveMode.FireCFrameChanged)
 	end
 
 	-- Spool: spin with the pull, grow the wound yarn, tint it towards the incoming colour.
 	if view.reel and #view.reelParts > 0 then
-		view.reelAngle += dt * (0.4 + view.pullBlend * math.min(2 + rate / threads * 6, 14))
+		local fill = (plot:GetAttribute("SpoolFill") or 0) :: number
+		if fill < view.lastFill - 0.15 then
+			-- Sold: the spool "gulps" its yarn with a golden burst and a reverse kick.
+			view.reelKick = -9
+			burst(view.reelAxis.Position, Color3.fromHex("#F2C14E"), if mine then 40 else 12, 0.7)
+		end
+		view.lastFill = fill
+		view.reelKick *= math.exp(-3.5 * dt)
+		view.reelAngle += dt * (0.4 + view.pullBlend * math.min(2 + rate / threads * 6, 14) + view.reelKick)
 		local axis = view.reelAxis
 		local rotation = axis * CFrame.Angles(view.reelAngle, 0, 0) * axis:Inverse()
-		local fill = (plot:GetAttribute("SpoolFill") or 0) :: number
 		local yarn = view.yarn
 		local parts: { BasePart } = {}
 		local cframes: { CFrame } = {}
@@ -585,7 +892,9 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 			local diameter = minD + (maxD - minD) * math.sqrt(math.clamp(fill, 0, 1))
 			local current = yarn.Size.Y
 			local smooth = current + (diameter - current) * (1 - math.exp(-6 * dt))
-			yarn.Size = Vector3.new(yarn.Size.X, smooth, smooth)
+			-- Thread arriving makes the wound yarn breathe a little.
+			local breathe = 1 + math.sin(now * 11) * 0.025 * view.pullBlend
+			yarn.Size = Vector3.new(yarn.Size.X, smooth * breathe, smooth * breathe)
 			if pulling then
 				view.yarnColor = view.yarnColor:Lerp(view.threadColor, 1 - math.exp(-1.5 * dt))
 			end
@@ -608,13 +917,17 @@ local function updateView(view: View, dt: number, now: number, camPos: Vector3)
 
 	if view.bot and view.bot.Parent then
 		local active = plot:GetAttribute("BotActive") == true
-		local bob = if active then math.sin(now * 9) * 0.18 else math.sin(now * 2) * 0.05
-		local turn = if active then math.sin(now * 4) * 0.15 else 0
-		view.bot:PivotTo(view.botBase * CFrame.new(0, bob, 0) * CFrame.Angles(0, turn, 0))
+		-- Active: bouncy hops in time with its pulls, swivelling towards the object. Idle: breathing.
+		local hop = if active then math.abs(math.sin(now * 6)) * 0.35 else math.sin(now * 2) * 0.05
+		local squish = if active then 1 - math.abs(math.cos(now * 6)) * 0.06 else 1
+		local turn = if active then math.sin(now * 3) * 0.2 else math.sin(now * 0.7) * 0.05
+		local tilt = if active then math.sin(now * 6) * 0.06 else 0
+		view.bot:PivotTo(view.botBase * CFrame.new(0, hop - (1 - squish), 0) * CFrame.Angles(tilt, turn, 0))
 	end
 
+	view.glowFlash = math.max(0, view.glowFlash - dt * 1.6)
 	if view.glow then
-		view.glow.Transparency = 0.75 - view.pullBlend * 0.45 + math.sin(now * 3) * 0.05
+		view.glow.Transparency = math.clamp(0.75 - view.pullBlend * 0.4 - view.glowFlash * 0.7 + math.sin(now * 3) * 0.05, 0, 1)
 	end
 	if view.highlight then
 		view.highlight.OutlineTransparency = 1 - view.pullBlend * 0.6
@@ -641,7 +954,7 @@ function WorkstationVisuals.start()
 		track(plot)
 	end
 
-	-- Local hold feedback: start the wobble the instant the button goes down.
+	-- Local hold feedback: start the pull animation the instant the button goes down.
 	InputController.holdChanged:Connect(function(holding)
 		local name = player:GetAttribute("Plot")
 		local plot = if type(name) == "string" then plots:FindFirstChild(name) else nil

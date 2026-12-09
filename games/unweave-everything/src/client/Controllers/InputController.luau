@@ -64,7 +64,7 @@ local function pointerOnObject(position: Vector2): boolean
 	local ray = camera:ViewportPointToRay(position.X, position.Y)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = { display, plot:FindFirstChild("Pedestal") :: Instance }
+	params.FilterDescendantsInstances = { display, plot:FindFirstChild("Pedestal") :: Instance, plot:FindFirstChild("Cushion") :: Instance }
 	local hit = Workspace:Raycast(ray.Origin, ray.Direction * 400, params)
 	return hit ~= nil
 end

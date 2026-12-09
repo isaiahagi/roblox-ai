@@ -243,8 +243,31 @@ function Hud.build(root: Frame, openPanel: (string) -> ()): Handles
 	end)
 
 	-- Pulse the PULL button while held; idle bob to invite a hold.
-	local pullLabel = (pullButton:FindFirstChild("Face") :: Frame):FindFirstChild("Label") :: TextLabel
+	local pullFace = pullButton:FindFirstChild("Face") :: Frame
+	local pullLabel = pullFace:FindFirstChild("Label") :: TextLabel
+	-- A diagonal shine that sweeps across the button while it is held.
+	local shine = Instance.new("UIGradient")
+	shine.Rotation = 20
+	shine.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.42, 0),
+		NumberSequenceKeypoint.new(0.5, 0.35),
+		NumberSequenceKeypoint.new(0.58, 0),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	shine.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(0.42, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromHex("#FFF6C8")),
+		ColorSequenceKeypoint.new(0.58, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+	})
+	shine.Enabled = false
+	shine.Parent = pullFace
+	local holdingNow = false
 	InputController.holdChanged:Connect(function(holding)
+		holdingNow = holding
+		shine.Enabled = holding
 		pullLabel.Text = if holding then "PULLING!" else "HOLD TO PULL"
 		Kit.setButtonColor(pullButton, if holding then "yellow" else "pink")
 	end)
@@ -256,7 +279,13 @@ function Hud.build(root: Frame, openPanel: (string) -> ()): Handles
 	local cachedObject: KnitObject.KnitObject? = nil
 	local shownProgress = 0
 
+	local lastCoinPop = 0
+	local spoolFull = false
 	State.observe(function(data)
+		if data.coins > targetCoins and targetCoins > 0 and os.clock() - lastCoinPop > 0.25 then
+			lastCoinPop = os.clock()
+			Kit.pop(coinPill, 0.1)
+		end
 		targetCoins = data.coins
 		goldPill.Visible = data.goldenThreads > 0
 		goldValue.Text = Format.number(data.goldenThreads)
@@ -265,7 +294,10 @@ function Hud.build(root: Frame, openPanel: (string) -> ()): Handles
 		spoolText.Text = Format.number(data.spoolThreads) .. " / " .. Format.number(data.capacity)
 		spoolValue.Text = "Worth 🪙 " .. Format.number(data.spoolValue + data.fibreValue)
 		local fillBar = spoolBar:FindFirstChild("Fill") :: Frame
-		fillBar.BackgroundColor3 = if fill >= 0.999 then Theme.colors.green else Theme.colors.pink
+		spoolFull = fill >= 0.999
+		if not spoolFull then
+			fillBar.BackgroundColor3 = Theme.colors.pink
+		end
 		autoTag.Visible = data.hasAutoSeller and data.autoSellEnabled
 		if data.currentObject ~= lastObject then
 			lastObject = data.currentObject
@@ -287,6 +319,15 @@ function Hud.build(root: Frame, openPanel: (string) -> ()): Handles
 		local data = State.data
 		if not data then
 			return
+		end
+		local now = os.clock()
+		if holdingNow then
+			shine.Offset = Vector2.new(((now * 1.6) % 2) - 1, 0)
+		end
+		if spoolFull then
+			-- Full spool: the bar breathes between green and white to say "sell me".
+			local fillBar = spoolBar:FindFirstChild("Fill") :: Frame
+			fillBar.BackgroundColor3 = Theme.colors.green:Lerp(Color3.new(1, 1, 1), (math.sin(now * 6) + 1) * 0.2)
 		end
 		-- Coins count up smoothly.
 		if shownCoins ~= targetCoins then

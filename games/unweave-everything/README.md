@@ -70,12 +70,19 @@ The unravelling is an illusion, built so it stays cheap to run:
 - **The client** (`WorkstationVisuals`) predicts ahead of those 10 Hz updates, so a hold
   responds at once. Then it:
   - shrinks the current row from its top edge while the loose thread walks around it;
-  - hides finished rows with a puff of fibre;
+  - "unzips" finished rows: each hops, twists towards the spool and shrinks away;
   - pops decorations (eyes, buttons, pompoms) off with their row;
-  - wobbles the object while it is pulled, and springs the next object in.
+  - leans the object towards the spool while it is pulled, with a squash on every tug;
+  - drops each new object onto the pedestal with a squash-and-stretch landing and a dust puff;
+  - on completion, cascades the last rows off top to bottom with a shockwave ring and confetti.
 - **The thread** is a curved `Beam` from the exit point to the spool, with yarn beads sliding
-  along the same Bézier curve. The spool spins with the pull rate, its wound yarn grows as the
-  spool fills, and it shifts towards the colour of the incoming yarn.
+  along the same Bézier curve. It hangs slack while idle and goes taut and vibrates while
+  pulled. The spool spins with the pull rate, its wound yarn grows as the spool fills and
+  shifts towards the colour of the incoming yarn, and it "gulps" with a reverse kick on a sale.
+- **Characters** (`CharacterAnimator`) pull hand over hand whenever their workstation is pulling,
+  layered over the default Roblox animations. It works for R15 and R6.
+- **Models** (`KnitBuilder`) give every round row a solid core wrapped in a soft puff, so the
+  outline bulges row by row like amigurumi. Block rows alternate an inset to make ribbing.
 
 To add an object, add an entry to `Config/Objects.luau`. Build it from `lathe` (round rows),
 `box` (sliced block) and `deco` pieces. The tests check that it builds valid stages and
@@ -93,7 +100,9 @@ src/shared/            ReplicatedStorage.Shared: pure logic and config, used by 
   Net.luau             the 5 remotes
 src/server/Services/   DataService (session-locked saves), PlayerService, WorkstationService,
                        UnravelService, ShopService, MonetisationService, RateLimiter, DebugService
-src/client/            State, InputController, WorkstationVisuals, AudioController, UIController
+src/client/            State, InputController, WorkstationVisuals, CharacterAnimator,
+                       AudioController, UIController
+assets/                knit-color/normal/roughness.png: seamless stockinette maps for the Knit material
 src/client/UI/         Theme, Kit, Hud, Panels, Feedback (toasts, banners, tutorial)
 tests/                 pure-Luau unit tests, the balance simulation, and the sourcemap helper
 ```
@@ -116,8 +125,10 @@ tests/                 pure-Luau unit tests, the balance simulation, and the sou
    `Config/Monetisation.luau`. While an id is `0`, its item shows *Soon* and is never prompted.
 2. **Audio**: upload clips (for example from this repository's `sfx/cc0-audio`) and paste the
    ids into `Config/Visuals.luau`. Each entry notes a suggested clip.
-3. **Knit texture (optional)**: a seamless knit-stitch texture id in `Visuals.knitTextureId`
-   adds stitch detail to every row.
+3. **Knit material (optional)**: in Studio open **View → Material Manager**, create a Fabric
+   variant named `Knit`, and import `assets/knit-color.png` (Color), `assets/knit-normal.png`
+   (Normal) and `assets/knit-roughness.png` (Roughness), with Studs Per Tile 2. Every knitted
+   part uses it automatically once it exists.
 4. Set max players to 8, and add a game icon and thumbnails.
 
 ## Tests
